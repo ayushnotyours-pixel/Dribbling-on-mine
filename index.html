@@ -91,6 +91,21 @@
   .best { font-size: 0; }
   .menu-btn { margin: 0 4px; background: rgba(0, 0, 0, .45); }
   @media (orientation: portrait) { .stage::after { content: "Rotate your phone to landscape"; position: absolute; top: 8px; left: 50%; transform: translateX(-50%); padding: 6px 12px; border-radius: 999px; background: rgba(0,0,0,.7); color: #fff; font: 700 12px var(--font-body); white-space: nowrap; pointer-events: none; } }
+  .field { width: min(280px, 100%); box-sizing: border-box; font: 800 18px var(--font-body); color: #fff; background: #111; border: 2px solid #3a3a3a; border-radius: 999px; padding: 14px 20px; text-align: center; outline: none; }
+  .field:focus { border-color: #e0101f; }
+  .err { min-height: 1em; margin: -14px 0 0; color: #ff6b6b; font-size: 13px; }
+  .note { max-width: 300px; margin: 0; color: #8a8a8a; font-size: 12px; line-height: 1.4; }
+  .who { color: #8a8a8a; font-size: 13px; }
+  .who b { color: #fff; margin: 0 8px 0 6px; }
+  .link { font: 800 12px var(--font-body); letter-spacing: .08em; text-transform: uppercase; color: #fff; background: none; border: 0; border-bottom: 1.5px solid #e0101f; padding: 6px 2px; cursor: pointer; }
+  .lb { width: min(320px, 100%); max-height: 48vh; overflow-y: auto; text-align: left; }
+  .lb .row { display: flex; gap: 12px; align-items: baseline; padding: 8px 14px; border-radius: 12px; font: 800 16px var(--font-body); }
+  .lb .row.me { background: rgba(224, 16, 31, .22); }
+  .lb .rk { width: 22px; color: #8a8a8a; font-variant-numeric: tabular-nums; }
+  .lb .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lb .sc { font-variant-numeric: tabular-nums; }
+  .lb-msg { color: #b9b9b9; font-size: 14px; max-width: 300px; margin: 0 auto; text-align: center; }
+  @media (max-height: 480px) { .ov { gap: 12px; } .menu h2 { font-size: 34px; } .by { margin-top: -6px; } .btns { gap: 8px; } .btn { font-size: 18px; padding: 10px 18px; } .field { padding: 10px 18px; } .err { margin-top: -6px; } .lb { max-height: 40vh; } .lb .row { padding: 5px 14px; } }
 </style>
 
 <div class="bar">
@@ -112,10 +127,26 @@
   <div class="by">An AK Repos game</div>
   <div class="btns">
     <button class="btn main" id="play" type="button">Play</button>
+    <button class="btn" id="lbBtn" type="button">Leaderboard</button>
     <button class="btn" id="how" type="button" aria-expanded="false">How to play</button>
   </div>
   <p class="how" id="howText" hidden>Drag the left side of the screen to dribble. Use Spin and Step to beat defenders, hold Run to sprint, and hit Shoot to score past Khan and Courtois. Three tackles and it is full time.</p>
   <div class="mbest">Best<b id="mbest">0</b></div>
+  <div class="who">Player<b id="who"></b><button class="link" id="switchBtn" type="button">Switch</button></div>
+</div>
+<div class="ov menu off" id="login" role="dialog" aria-label="Player login">
+  <h2>Player Login</h2>
+  <div class="by">Pick a name for the leaderboard</div>
+  <input class="field" id="nameIn" type="text" maxlength="16" autocomplete="off" autocapitalize="words" spellcheck="false" placeholder="Your name" aria-label="Player name">
+  <p class="err" id="loginErr" role="alert"></p>
+  <div class="btns"><button class="btn main" id="loginBtn" type="button">Log in</button></div>
+  <p class="note">Your name is visible only to the game owner. The leaderboard shows scores only.</p>
+</div>
+<div class="ov menu off" id="board" role="dialog" aria-label="Leaderboard">
+  <h2>Leaderboard</h2>
+  <div class="by">Top scores of all players</div>
+  <div class="lb" id="lbList" aria-live="polite"></div>
+  <div class="btns"><button class="btn" id="lbBack" type="button">Back</button></div>
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
@@ -274,7 +305,7 @@
   function reset() { score = 0; lives = 3; particles = []; trail = []; rings = []; shake = 0; newBest = false; pop = null; cd.spin = 0; cd.step = 0; newRound(); }
   function die() {
     state = 'over'; overAt = t; shake = reduceMotion ? 0 : 0.35;
-    if (score > best) { best = score; newBest = true; bestEl.textContent = best; try { localStorage.setItem('header-hero-best', String(best)); } catch (e) {} }
+    if (score > best) { best = score; newBest = true; bestEl.textContent = best; saveBest(); }
   }
   function endPlay(txt) { phase = 'after'; phaseT = 1.3; msg = txt; }
   function tackled() {
@@ -692,6 +723,88 @@
   var playBtn = document.getElementById('play'), howBtn = document.getElementById('how'), howText = document.getElementById('howText');
   var actx = null, shotDone = false, menuTimer = 0;
 
+  // ---- Player login + shared leaderboard (the shared db is optional: without it, scores stay on this device)
+  var loginEl = document.getElementById('login'), nameIn = document.getElementById('nameIn'), loginErr = document.getElementById('loginErr');
+  var board = document.getElementById('board'), lbList = document.getElementById('lbList'), whoEl = document.getElementById('who');
+  var player = '', rp = null;
+  function bkey(n) { return 'dh-best-' + n.toLowerCase(); }
+  function setBest(b) { best = b; bestEl.textContent = b; document.getElementById('mbest').textContent = b; }
+  function loadBest() { var b = 0; try { b = parseInt(localStorage.getItem(bkey(player)) || '0', 10) || 0; } catch (e) {} setBest(b); }
+  try { player = localStorage.getItem('dh-player') || ''; } catch (e) {}
+  if (player) loadBest(); else setBest(0);
+  function remote() {
+    if (rp) return rp;
+    var p = Promise.resolve().then(function () {
+      if (!window.claude || !window.claude.use) return null;
+      return Promise.all([window.claude.use('db'), window.claude.use('user')]).then(function (r) {
+        if (!r[0]) return null;
+        return (r[1] ? r[1].id() : Promise.resolve(null)).then(function (id) { return { db: r[0], id: id }; });
+      });
+    }).catch(function () { return null; });
+    p.then(function (r) { if (!r && rp === p) rp = null; });
+    return (rp = p);
+  }
+  function syncScore() {
+    if (!player) return;
+    remote().then(function (r) {
+      if (!r || !r.id) return;
+      var ref = r.db.collection('scores').doc(r.id);
+      return ref.get().then(function (s) {
+        var d = s.exists ? s.data() : null, rb = d && +d.best || 0;
+        if (rb > best) { setBest(rb); try { localStorage.setItem(bkey(player), String(rb)); } catch (e) {} }
+        var w = (best > 0 && (!d || d.name !== player || best > rb)) ? ref.set({ name: player, best: best, at: Date.now() }) : Promise.resolve();
+        return w.then(function () {
+          var bref = r.db.collection('board').doc(r.id);
+          return bref.get().then(function (bs) { var bd = bs.exists ? bs.data() : null; if (best > 0 && (!bd || best > (+bd.best || 0))) return bref.set({ best: best }); });
+        });
+      });
+    }).catch(function () {});
+  }
+  function saveBest() { try { localStorage.setItem(bkey(player), String(best)); } catch (e) {} syncScore(); }
+  function doLogin() {
+    var n = nameIn.value.replace(/\s+/g, ' ').trim();
+    if (n.length < 2) { loginErr.textContent = 'Enter a name with at least 2 characters.'; return; }
+    player = n.slice(0, 16); loginErr.textContent = '';
+    try { localStorage.setItem('dh-player', player); } catch (e) {}
+    loadBest(); openMenu();
+  }
+  document.getElementById('loginBtn').addEventListener('click', doLogin);
+  nameIn.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); doLogin(); } });
+  document.getElementById('switchBtn').addEventListener('click', function () {
+    player = ''; try { localStorage.removeItem('dh-player'); } catch (e) {}
+    setBest(0); nameIn.value = ''; reset(); state = 'ready'; openMenu();
+  });
+  function lbMsg(t) { lbList.textContent = ''; var p = document.createElement('p'); p.className = 'lb-msg'; p.textContent = t; lbList.appendChild(p); }
+  function showBoard() {
+    menu.classList.add('off'); board.classList.remove('off'); lbMsg('Loading…');
+    try { document.getElementById('lbBack').focus({ preventScroll: true }); } catch (e) {}
+    var live = true;
+    function fail() { lbMsg('The shared leaderboard is not available here. Your best on this device: ' + best); }
+    var timer = setTimeout(function () { if (live) { live = false; fail(); } }, 10000);
+    remote().then(function (r) {
+      if (!r) throw 0;
+      return r.db.collection('board').orderBy('best', 'desc').limit(10).get().then(function (q) {
+        if (!live) return;
+        live = false; clearTimeout(timer);
+        if (q.empty) { lbMsg('No scores yet. Be the first!'); return; }
+        lbList.textContent = '';
+        q.docs.forEach(function (d, i) {
+          var data = d.data() || {}, row = document.createElement('div');
+          row.className = 'row' + (r.id && d.id === r.id ? ' me' : '');
+          [['rk', i + 1], ['nm', r.id && d.id === r.id ? 'You' : 'Player'], ['sc', +data.best || 0]].forEach(function (c) {
+            var sp = document.createElement('span'); sp.className = c[0]; sp.textContent = c[1]; row.appendChild(sp);
+          });
+          lbList.appendChild(row);
+        });
+      });
+    }).catch(function () { if (live) { live = false; clearTimeout(timer); fail(); } });
+  }
+  document.getElementById('lbBtn').addEventListener('click', showBoard);
+  document.getElementById('lbBack').addEventListener('click', function () {
+    board.classList.add('off'); menu.classList.remove('off');
+    try { playBtn.focus({ preventScroll: true }); } catch (e) {}
+  });
+
   function gunshot() {
     var ac = actx; if (!ac) return;
     var t0 = ac.currentTime + 0.02;
@@ -731,12 +844,21 @@
 
   function openMenu() {
     clearTimeout(menuTimer);
-    document.getElementById('mbest').textContent = best;
     splash.classList.add('off');
-    menu.classList.remove('off');
+    board.classList.add('off');
     locked = true;
     musicStop();
+    if (!player) {
+      menu.classList.add('off'); loginEl.classList.remove('off');
+      try { nameIn.focus({ preventScroll: true }); } catch (e) {}
+      return;
+    }
+    loginEl.classList.add('off');
+    document.getElementById('mbest').textContent = best;
+    whoEl.textContent = player;
+    menu.classList.remove('off');
     try { playBtn.focus({ preventScroll: true }); } catch (e) {}
+    syncScore();
   }
 
   function advance() {
